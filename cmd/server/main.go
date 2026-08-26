@@ -10,13 +10,17 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/archiveworker"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/clock"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/config"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/httpapi"
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/receiptworker"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/audit"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/auth"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/catalog"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/exchange"
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/governance"
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/receipt"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/usage"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/storage/sqlite"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/worker"
@@ -47,13 +51,25 @@ func run() error {
 			return err
 		}
 	}
-	api := httpapi.New(httpapi.Dependencies{Store: store, Auth: authService, Catalog: catalog.New(store, source), Exchange: exchange.New(store, source), Usage: usage.New(store, source), Audit: audit.New(store), Now: source.Now})
+	api := httpapi.New(httpapi.Dependencies{Store: store, Auth: authService, Catalog: catalog.New(store, source), Exchange: exchange.New(store, source), Usage: usage.New(store, source), Receipt: receipt.New(store, source), Governance: governance.New(store, source), Audit: audit.New(store), Now: source.Now})
 	workerCtx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	deliveryWorker := worker.New(store, source, worker.Config{Poll: cfg.WorkerPoll, Lease: cfg.WorkerLease, MaxAttempts: cfg.WorkerMaxAttempts})
+	receiptWorker := receiptworker.New(store, source, receiptworker.Config{Poll: cfg.WorkerPoll, Lease: cfg.WorkerLease, MaxAttempts: cfg.WorkerMaxAttempts})
+	archiveWorker := archiveworker.New(store, source, archiveworker.Config{Poll: cfg.WorkerPoll, Lease: cfg.WorkerLease, MaxAttempts: cfg.WorkerMaxAttempts, Retention: 30 * 24 * time.Hour})
 	go func() {
 		if err := deliveryWorker.Run(workerCtx); err != nil && !errors.Is(err, context.Canceled) {
 			slog.Error("delivery worker stopped", "error", err)
+		}
+	}()
+	go func() {
+		if err := receiptWorker.Run(workerCtx); err != nil && !errors.Is(err, context.Canceled) {
+			slog.Error("receipt reconciliation worker stopped", "error", err)
+		}
+	}()
+	go func() {
+		if err := archiveWorker.Run(workerCtx); err != nil && !errors.Is(err, context.Canceled) {
+			slog.Error("authorization closure worker stopped", "error", err)
 		}
 	}()
 	go func() {

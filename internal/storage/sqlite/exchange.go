@@ -140,6 +140,9 @@ func (s *Store) ApproveAccessRequest(ctx context.Context, value repository.Tx, r
 	if err != nil {
 		return domain.Grant{}, domain.DeliveryJob{}, fmt.Errorf("grant id: %w", err)
 	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO authorization_lifecycles(grant_id, status, version, updated_at) VALUES (?, 'active', 1, ?)`, grant.ID, now.UTC()); err != nil {
+		return domain.Grant{}, domain.DeliveryJob{}, fmt.Errorf("create authorization lifecycle: %w", err)
+	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO quota_reservations(dataset_id, grant_id, amount, status, created_at, updated_at) VALUES (?, ?, ?, 'reserved', ?, ?)`,
 		grant.DatasetID, grant.ID, grant.GrantedQuota, now.UTC(), now.UTC()); err != nil {
 		return domain.Grant{}, domain.DeliveryJob{}, fmt.Errorf("create quota reservation: %w", err)

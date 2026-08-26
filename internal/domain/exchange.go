@@ -43,30 +43,30 @@ func NewAccessRequest(datasetID, orgID, actorID, quota int64, purpose string, fr
 		return AccessRequest{}, fmt.Errorf("validity window exceeds one year")
 	}
 	return AccessRequest{
-		DatasetID: datasetID,
-		ConsumerOrgID: orgID,
-		RequestedBy: actorID,
-		Purpose: purpose,
+		DatasetID:      datasetID,
+		ConsumerOrgID:  orgID,
+		RequestedBy:    actorID,
+		Purpose:        purpose,
 		RequestedQuota: quota,
-		ValidFrom: from.UTC(),
-		ValidUntil: until.UTC(),
-		Status: AccessPending,
-		Version: 1,
-		CreatedAt: now.UTC(),
-		UpdatedAt: now.UTC(),
+		ValidFrom:      from.UTC(),
+		ValidUntil:     until.UTC(),
+		Status:         AccessPending,
+		Version:        1,
+		CreatedAt:      now.UTC(),
+		UpdatedAt:      now.UTC(),
 	}, nil
 }
 
 type Grant struct {
-	ID              int64     `json:"id"`
-	RequestID       int64     `json:"request_id"`
-	DatasetID       int64     `json:"dataset_id"`
-	ConsumerOrgID   int64     `json:"consumer_organization_id"`
-	GrantedQuota    int64     `json:"granted_quota"`
-	ConsumedQuota   int64     `json:"consumed_quota"`
-	ValidFrom       time.Time `json:"valid_from"`
-	ValidUntil      time.Time `json:"valid_until"`
-	CreatedAt       time.Time `json:"created_at"`
+	ID            int64     `json:"id"`
+	RequestID     int64     `json:"request_id"`
+	DatasetID     int64     `json:"dataset_id"`
+	ConsumerOrgID int64     `json:"consumer_organization_id"`
+	GrantedQuota  int64     `json:"granted_quota"`
+	ConsumedQuota int64     `json:"consumed_quota"`
+	ValidFrom     time.Time `json:"valid_from"`
+	ValidUntil    time.Time `json:"valid_until"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 func (g Grant) Remaining() int64 {
@@ -88,17 +88,17 @@ const (
 )
 
 type DeliveryJob struct {
-	ID           int64          `json:"id"`
-	GrantID      int64          `json:"grant_id"`
-	Amount       int64          `json:"amount"`
-	Status       DeliveryStatus `json:"status"`
-	Attempts     int            `json:"attempts"`
-	AvailableAt  time.Time      `json:"available_at"`
-	LeaseOwner   string         `json:"lease_owner,omitempty"`
-	LeaseUntil   *time.Time     `json:"lease_until,omitempty"`
-	LastError    string         `json:"last_error,omitempty"`
-	CreatedAt    time.Time      `json:"created_at"`
-	UpdatedAt    time.Time      `json:"updated_at"`
+	ID          int64          `json:"id"`
+	GrantID     int64          `json:"grant_id"`
+	Amount      int64          `json:"amount"`
+	Status      DeliveryStatus `json:"status"`
+	Attempts    int            `json:"attempts"`
+	AvailableAt time.Time      `json:"available_at"`
+	LeaseOwner  string         `json:"lease_owner,omitempty"`
+	LeaseUntil  *time.Time     `json:"lease_until,omitempty"`
+	LastError   string         `json:"last_error,omitempty"`
+	CreatedAt   time.Time      `json:"created_at"`
+	UpdatedAt   time.Time      `json:"updated_at"`
 }
 
 func (j DeliveryJob) RetryDelay() time.Duration {

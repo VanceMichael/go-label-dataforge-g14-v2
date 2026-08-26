@@ -9,6 +9,8 @@ import (
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/auth"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/catalog"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/exchange"
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/governance"
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/receipt"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/usage"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/storage/sqlite"
 	"golang.org/x/crypto/bcrypt"
@@ -26,6 +28,8 @@ type Fixture struct {
 	Catalog    *catalog.Service
 	Exchange   *exchange.Service
 	Usage      *usage.Service
+	Receipt    *receipt.Service
+	Governance *governance.Service
 	Steward    domain.User
 	Publisher  domain.User
 	Consumer   domain.User
@@ -75,7 +79,7 @@ func New(t *testing.T) *Fixture {
 	if err != nil {
 		t.Fatalf("consumer user: %v", err)
 	}
-	return &Fixture{Store: store, Clock: clockSource, Auth: authService, Catalog: catalog.New(store, clockSource), Exchange: exchange.New(store, clockSource), Usage: usage.New(store, clockSource), Steward: steward, Publisher: publisher, Consumer: consumer,
+	return &Fixture{Store: store, Clock: clockSource, Auth: authService, Catalog: catalog.New(store, clockSource), Exchange: exchange.New(store, clockSource), Usage: usage.New(store, clockSource), Receipt: receipt.New(store, clockSource), Governance: governance.New(store, clockSource), Steward: steward, Publisher: publisher, Consumer: consumer,
 		StewardP: domain.Principal{UserID: steward.ID, Organization: steward.Organization, Role: steward.Role}, PublisherP: domain.Principal{UserID: publisher.ID, Organization: publisher.Organization, Role: publisher.Role}, ConsumerP: domain.Principal{UserID: consumer.ID, Organization: consumer.Organization, Role: consumer.Role}}
 }
 

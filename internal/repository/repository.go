@@ -56,6 +56,27 @@ type Usage interface {
 	ListUsage(ctx context.Context, grantID int64, limit, offset int) (domain.Page[domain.UsageRecord], error)
 }
 
+type Receipt interface {
+	CreateReceipt(ctx context.Context, tx Tx, receipt domain.DeliveryReceipt, requestID string) (domain.DeliveryReceipt, domain.ReceiptReconciliationJob, error)
+	GetReceipt(ctx context.Context, id int64) (domain.DeliveryReceipt, error)
+	GetDispute(ctx context.Context, id int64) (domain.ReconciliationDispute, error)
+	ClaimReceiptJob(ctx context.Context, owner string, now, leaseUntil time.Time) (domain.ReceiptReconciliationJob, error)
+	CompleteReceiptReconciliation(ctx context.Context, tx Tx, jobID int64, owner string, now time.Time) (domain.DeliveryReceipt, *domain.ReconciliationDispute, error)
+	RetryReceiptJob(ctx context.Context, jobID int64, owner, message string, availableAt, now time.Time) error
+	FailReceiptJob(ctx context.Context, jobID int64, owner, message string, now time.Time) error
+	ResolveDispute(ctx context.Context, tx Tx, disputeID, expectedVersion, actorID int64, acceptReceipt bool, resolution, requestID string, now time.Time) (domain.ReconciliationDispute, domain.DeliveryReceipt, error)
+}
+
+type Governance interface {
+	RequestAuthorizationClosure(ctx context.Context, tx Tx, lifecycle domain.AuthorizationLifecycle, requestID string) (domain.AuthorizationLifecycle, domain.AuthorizationArchiveJob, error)
+	GetAuthorizationLifecycle(ctx context.Context, grantID int64) (domain.AuthorizationLifecycle, error)
+	ClaimArchiveJob(ctx context.Context, owner string, now, leaseUntil time.Time) (domain.AuthorizationArchiveJob, error)
+	CompleteAuthorizationClosure(ctx context.Context, tx Tx, jobID int64, owner string, retentionUntil, now time.Time) (domain.AuthorizationLifecycle, error)
+	RetryArchiveJob(ctx context.Context, jobID int64, owner, message string, availableAt, now time.Time) error
+	FailArchiveJob(ctx context.Context, jobID int64, owner, message string, now time.Time) error
+	ArchiveAuthorization(ctx context.Context, tx Tx, grantID, expectedVersion, actorID int64, requestID string, now time.Time) (domain.AuthorizationLifecycle, error)
+}
+
 type Audit interface {
 	AppendAudit(ctx context.Context, tx Tx, event domain.AuditEvent) error
 	ListAudit(ctx context.Context, organization int64, limit, offset int) (domain.Page[domain.AuditEvent], error)
@@ -67,6 +88,8 @@ type Store interface {
 	Catalog
 	Exchange
 	Usage
+	Receipt
+	Governance
 	Audit
 	Ping(ctx context.Context) error
 	Close() error

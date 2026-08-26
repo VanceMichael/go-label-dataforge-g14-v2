@@ -162,3 +162,27 @@ func TestRolesEmailAndStateErrors(t *testing.T) {
 		t.Fatalf("state error lacks context: %v", err)
 	}
 }
+
+func TestReceiptAndAuthorizationDomainValidation(t *testing.T) {
+	now := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
+	receipt, err := NewDeliveryReceipt(1, 2, 3, 4, 5, "ABCDEF0123456789", now)
+	if err != nil {
+		t.Fatalf("receipt: %v", err)
+	}
+	if receipt.Status != ReceiptPending || receipt.Version != 1 || receipt.Checksum != "abcdef0123456789" {
+		t.Fatalf("receipt defaults: %+v", receipt)
+	}
+	if _, err := NewDeliveryReceipt(1, 2, 3, 4, 0, "short", now); err == nil {
+		t.Fatal("invalid receipt accepted")
+	}
+	lifecycle, err := NewClosureRequest(9, 7, "项目结束后关闭数据授权", now)
+	if err != nil {
+		t.Fatalf("closure request: %v", err)
+	}
+	if lifecycle.Status != AuthorizationClosureRequested || lifecycle.RequestedAt == nil || lifecycle.Version != 1 {
+		t.Fatalf("closure defaults: %+v", lifecycle)
+	}
+	if _, err := NewClosureRequest(9, 7, "短", now); err == nil {
+		t.Fatal("short closure reason accepted")
+	}
+}

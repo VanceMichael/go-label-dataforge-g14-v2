@@ -13,15 +13,18 @@ import (
 	"time"
 
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/apperror"
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/archiveworker"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/domain"
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/receiptworker"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/audit"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/testsupport"
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/worker"
 )
 
 func newHTTPFixture(t *testing.T) (*testsupport.Fixture, *httptest.Server) {
 	t.Helper()
 	f := testsupport.New(t)
-	server := New(Dependencies{Store: f.Store, Auth: f.Auth, Catalog: f.Catalog, Exchange: f.Exchange, Usage: f.Usage, Audit: auditService(f), Now: f.Clock.Now})
+	server := New(Dependencies{Store: f.Store, Auth: f.Auth, Catalog: f.Catalog, Exchange: f.Exchange, Usage: f.Usage, Receipt: f.Receipt, Governance: f.Governance, Audit: auditService(f), Now: f.Clock.Now})
 	httpServer := httptest.NewServer(server.Handler())
 	t.Cleanup(httpServer.Close)
 	return f, httpServer
@@ -221,6 +224,63 @@ func TestHTTPAccessRequestIdempotencyApprovalAndAudit(t *testing.T) {
 	}
 	if total, _ := auditBody["total"].(float64); total < 2 {
 		t.Fatalf("audit total=%v body=%v", total, auditBody)
+	}
+}
+
+func TestHTTPDeliveryReceiptAndAuthorizationGovernanceWorkflows(t *testing.T) {
+	f, server := newHTTPFixture(t)
+	client := server.Client()
+	consumerToken, _ := loginHTTP(t, client, server.URL, "consumer@example.test", "consumer-password")
+	stewardToken, _ := loginHTTP(t, client, server.URL, "steward@example.test", "correct-horse-battery")
+	dataset := testsupport.PublishedDataset(t, f)
+	request := testsupport.AccessRequest(t, f, dataset, 6, "http-lifecycle")
+	approved, err := f.Exchange.Approve(context.Background(), f.StewardP, request.ID, request.Version, "http-lifecycle-approve")
+	if err != nil {
+		t.Fatalf("approve grant: %v", err)
+	}
+	if err := worker.New(f.Store, f.Clock, worker.Config{Owner: "http-delivery", Lease: time.Minute}).ProcessOnce(context.Background()); err != nil {
+		t.Fatalf("complete delivery: %v", err)
+	}
+	resp, submitted := requestJSON(t, client, http.MethodPost, server.URL+"/v1/delivery-receipts", consumerToken, map[string]any{
+		"delivery_job_id": approved.Delivery.ID, "grant_id": approved.Grant.ID, "claimed_amount": 6, "checksum": "0123456789abcdef0123456789abcdef",
+	}, map[string]string{"X-Request-ID": "http-receipt"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("receipt submit status=%d body=%v", resp.StatusCode, submitted)
+	}
+	receiptBody, ok := submitted["receipt"].(map[string]any)
+	if !ok || receiptBody["id"] == nil {
+		t.Fatalf("receipt response=%v", submitted)
+	}
+	receiptID := int(receiptBody["id"].(float64))
+	if err := receiptworker.New(f.Store, f.Clock, receiptworker.Config{Owner: "http-reconciler", Lease: time.Minute}).ProcessOnce(context.Background()); err != nil {
+		t.Fatalf("reconcile receipt: %v", err)
+	}
+	resp, verified := requestJSON(t, client, http.MethodGet, server.URL+"/v1/delivery-receipts/"+strconv.Itoa(receiptID), consumerToken, nil, nil)
+	if resp.StatusCode != http.StatusOK || verified["status"] != string(domain.ReceiptVerified) {
+		t.Fatalf("receipt get status=%d body=%v", resp.StatusCode, verified)
+	}
+	grantPath := server.URL + "/v1/grants/" + strconv.FormatInt(approved.Grant.ID, 10)
+	resp, closure := requestJSON(t, client, http.MethodPost, grantPath+"/closure", consumerToken, map[string]string{"reason": "数据使用项目结束后申请关闭授权"}, map[string]string{"X-Request-ID": "http-closure"})
+	if resp.StatusCode != http.StatusAccepted || closure["lifecycle"] == nil || closure["archive_job"] == nil {
+		t.Fatalf("closure status=%d body=%v", resp.StatusCode, closure)
+	}
+	if err := archiveworker.New(f.Store, f.Clock, archiveworker.Config{Owner: "http-closer", Lease: time.Minute, Retention: 24 * time.Hour}).ProcessOnce(context.Background()); err != nil {
+		t.Fatalf("close authorization: %v", err)
+	}
+	resp, lifecycle := requestJSON(t, client, http.MethodGet, grantPath+"/lifecycle", consumerToken, nil, nil)
+	if resp.StatusCode != http.StatusOK || lifecycle["status"] != string(domain.AuthorizationClosed) {
+		t.Fatalf("lifecycle status=%d body=%v", resp.StatusCode, lifecycle)
+	}
+	version := int(lifecycle["version"].(float64))
+	resp, early := requestJSON(t, client, http.MethodPost, grantPath+"/archive", stewardToken, map[string]int{"version": version}, nil)
+	if resp.StatusCode != http.StatusConflict || early["code"] != "conflict" {
+		t.Fatalf("early archive status=%d body=%v", resp.StatusCode, early)
+	}
+	f.Clock.Advance(24*time.Hour + time.Second)
+	stewardToken, _ = loginHTTP(t, client, server.URL, "steward@example.test", "correct-horse-battery")
+	resp, archived := requestJSON(t, client, http.MethodPost, grantPath+"/archive", stewardToken, map[string]int{"version": version}, nil)
+	if resp.StatusCode != http.StatusOK || archived["status"] != string(domain.AuthorizationArchived) {
+		t.Fatalf("archive status=%d body=%v", resp.StatusCode, archived)
 	}
 }
 
