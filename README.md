@@ -1,0 +1,30 @@
+# 陇数工场 DataForge
+
+DataForge 是面向甘肃数据要素流通场景的可信数据产品发布、审批、授权与交付服务。供给方发布数据产品，治理员完成审核和授权审批，使用方在配额约束下获得异步交付。所有关键操作写入关系数据库审计链。
+
+## 本地运行
+
+项目需要 Go 1.26.1。复制 `.env.example` 中需要的环境变量后运行：
+
+```sh
+go run ./cmd/server
+```
+
+默认监听 `:8080`，数据写入 `./data/dataforge.db`。`GET /healthz` 检查进程存活，`GET /readyz` 验证数据库连通性。
+
+首次启动会创建配置指定的治理员。使用 `POST /v1/auth/login` 登录后，通过 bearer token 调用业务 API。角色分为 `publisher`、`consumer` 和 `steward`。
+
+## 业务流程
+
+供给方创建草稿并提交审核，治理员发布后，使用方可以提交带用途、时间范围和配额的访问申请。治理员审批时会在单一事务内生成授权、预留配额、创建交付任务并写入审计。后台 worker 使用租约领取任务，支持退避重试、永久失败和进程重启恢复。
+
+## 验证
+
+```sh
+make test
+make race
+make vet
+make build
+```
+
+Dockerfile 在目标平台内编译源码，不复制宿主二进制，也不写死 GOOS 或 GOARCH。

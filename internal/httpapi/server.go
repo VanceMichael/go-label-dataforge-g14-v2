@@ -1,0 +1,105 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/apperror"
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/repository"
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/audit"
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/auth"
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/catalog"
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/exchange"
+)
+
+type Server struct {
+	store    repository.Store
+	auth     *auth.Service
+	catalog  *catalog.Service
+	exchange *exchange.Service
+	audit    *audit.Service
+	clock    func() time.Time
+	server   *http.Server
+}
+
+type Dependencies struct {
+	Store    repository.Store
+	Auth     *auth.Service
+	Catalog  *catalog.Service
+	Exchange *exchange.Service
+	Audit    *audit.Service
+	Now      func() time.Time
+}
+
+func New(deps Dependencies) *Server {
+	now := deps.Now
+	if now == nil {
+		now = func() time.Time { return time.Now().UTC() }
+	}
+	s := &Server{store: deps.Store, auth: deps.Auth, catalog: deps.Catalog, exchange: deps.Exchange, audit: deps.Audit, clock: now}
+	s.server = &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second}
+	return s
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.health)
+	mux.HandleFunc("GET /readyz", s.ready)
+	mux.HandleFunc("POST /v1/auth/login", s.login)
+	mux.Handle("POST /v1/auth/logout", s.requireAuth(http.HandlerFunc(s.logout)))
+	mux.Handle("POST /v1/users", s.requireAuth(http.HandlerFunc(s.register)))
+	mux.Handle("POST /v1/datasets", s.requireAuth(http.HandlerFunc(s.createDataset)))
+	mux.Handle("GET /v1/datasets", s.requireAuth(http.HandlerFunc(s.listDatasets)))
+	mux.Handle("GET /v1/datasets/{id}", s.requireAuth(http.HandlerFunc(s.getDataset)))
+	mux.Handle("POST /v1/datasets/{id}/transition", s.requireAuth(http.HandlerFunc(s.transitionDataset)))
+	mux.Handle("POST /v1/access-requests", s.requireAuth(http.HandlerFunc(s.createAccessRequest)))
+	mux.Handle("GET /v1/access-requests/{id}", s.requireAuth(http.HandlerFunc(s.getAccessRequest)))
+	mux.Handle("POST /v1/access-requests/{id}/approve", s.requireAuth(http.HandlerFunc(s.approveAccessRequest)))
+	mux.Handle("POST /v1/access-requests/{id}/reject", s.requireAuth(http.HandlerFunc(s.rejectAccessRequest)))
+	mux.Handle("GET /v1/grants/{id}", s.requireAuth(http.HandlerFunc(s.getGrant)))
+	mux.Handle("GET /v1/audit", s.requireAuth(http.HandlerFunc(s.listAudit)))
+	return withRequestID(logRequests(recoverPanics(mux)))
+}
+
+func (s *Server) ListenAndServe(addr string) error {
+	s.server.Addr = addr
+	return s.server.ListenAndServe()
+}
+
+func (s *Server) Shutdown(ctx context.Context) error { return s.server.Shutdown(ctx) }
+
+func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.Ping(r.Context()); err != nil {
+		writeError(w, r, apperror.Wrap(apperror.ErrUnavailable, "database is not ready", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+}
+
+func decodeJSON(r *http.Request, target any) error {
+	decoder := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return apperror.Wrap(apperror.ErrInvalid, "request body is invalid JSON", err)
+	}
+	return nil
+}
+
+func idFromPath(r *http.Request) (int64, error) {
+	value := r.PathValue("id")
+	var id int64
+	if _, err := fmt.Sscan(value, &id); err != nil || id <= 0 {
+		return 0, apperror.New(apperror.ErrInvalid, "id must be a positive integer")
+	}
+	return id, nil
+}
+
+func writeCreated(w http.ResponseWriter, value any) { writeJSON(w, http.StatusCreated, value) }

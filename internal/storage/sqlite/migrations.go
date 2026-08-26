@@ -1,0 +1,195 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+)
+
+type migration struct {
+	version int
+	name    string
+	statements []string
+}
+
+var migrations = []migration{
+	{
+		version: 1,
+		name: "identity_and_catalog",
+		statements: []string{
+			`CREATE TABLE organizations (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				name TEXT NOT NULL,
+				region TEXT NOT NULL,
+				created_at TIMESTAMP NOT NULL,
+				UNIQUE(name, region)
+			)`,
+			`CREATE TABLE users (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				organization_id INTEGER NOT NULL REFERENCES organizations(id),
+				email TEXT NOT NULL UNIQUE,
+				password_hash TEXT NOT NULL,
+				role TEXT NOT NULL CHECK(role IN ('publisher','consumer','steward')),
+				active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+				created_at TIMESTAMP NOT NULL
+			)`,
+			`CREATE INDEX users_org_role_idx ON users(organization_id, role)`,
+			`CREATE TABLE sessions (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				user_id INTEGER NOT NULL REFERENCES users(id),
+				token_hash TEXT NOT NULL UNIQUE,
+				expires_at TIMESTAMP NOT NULL,
+				revoked_at TIMESTAMP,
+				created_at TIMESTAMP NOT NULL
+			)`,
+			`CREATE INDEX sessions_active_idx ON sessions(token_hash, expires_at, revoked_at)`,
+			`CREATE TABLE datasets (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				organization_id INTEGER NOT NULL REFERENCES organizations(id),
+				name TEXT NOT NULL,
+				description TEXT NOT NULL,
+				industry TEXT NOT NULL,
+				status TEXT NOT NULL CHECK(status IN ('draft','review','published','suspended','retired')),
+				daily_quota INTEGER NOT NULL CHECK(daily_quota > 0),
+				reserved_quota INTEGER NOT NULL DEFAULT 0 CHECK(reserved_quota >= 0),
+				version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
+				created_by INTEGER NOT NULL REFERENCES users(id),
+				created_at TIMESTAMP NOT NULL,
+				updated_at TIMESTAMP NOT NULL,
+				UNIQUE(organization_id, name)
+			)`,
+			`CREATE INDEX datasets_discovery_idx ON datasets(status, industry, updated_at DESC)`,
+		},
+	},
+	{
+		version: 2,
+		name: "exchange_and_delivery",
+		statements: []string{
+			`CREATE TABLE access_requests (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				dataset_id INTEGER NOT NULL REFERENCES datasets(id),
+				consumer_organization_id INTEGER NOT NULL REFERENCES organizations(id),
+				requested_by INTEGER NOT NULL REFERENCES users(id),
+				purpose TEXT NOT NULL,
+				requested_quota INTEGER NOT NULL CHECK(requested_quota > 0),
+				valid_from TIMESTAMP NOT NULL,
+				valid_until TIMESTAMP NOT NULL,
+				status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected','cancelled')),
+				decision_reason TEXT NOT NULL DEFAULT '',
+				version INTEGER NOT NULL DEFAULT 1,
+				created_at TIMESTAMP NOT NULL,
+				updated_at TIMESTAMP NOT NULL,
+				CHECK(valid_until > valid_from)
+			)`,
+			`CREATE INDEX access_requests_queue_idx ON access_requests(status, created_at)`,
+			`CREATE TABLE grants (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				request_id INTEGER NOT NULL UNIQUE REFERENCES access_requests(id),
+				dataset_id INTEGER NOT NULL REFERENCES datasets(id),
+				consumer_organization_id INTEGER NOT NULL REFERENCES organizations(id),
+				granted_quota INTEGER NOT NULL CHECK(granted_quota > 0),
+				consumed_quota INTEGER NOT NULL DEFAULT 0 CHECK(consumed_quota >= 0),
+				valid_from TIMESTAMP NOT NULL,
+				valid_until TIMESTAMP NOT NULL,
+				created_at TIMESTAMP NOT NULL,
+				CHECK(consumed_quota <= granted_quota)
+			)`,
+			`CREATE INDEX grants_consumer_idx ON grants(consumer_organization_id, valid_until)`,
+			`CREATE TABLE quota_reservations (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				dataset_id INTEGER NOT NULL REFERENCES datasets(id),
+				grant_id INTEGER NOT NULL UNIQUE REFERENCES grants(id),
+				amount INTEGER NOT NULL CHECK(amount > 0),
+				status TEXT NOT NULL CHECK(status IN ('reserved','consumed','released')),
+				created_at TIMESTAMP NOT NULL,
+				updated_at TIMESTAMP NOT NULL
+			)`,
+			`CREATE INDEX quota_reservations_dataset_idx ON quota_reservations(dataset_id, status)`,
+			`CREATE TABLE delivery_jobs (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				grant_id INTEGER NOT NULL REFERENCES grants(id),
+				amount INTEGER NOT NULL CHECK(amount > 0),
+				status TEXT NOT NULL CHECK(status IN ('queued','running','succeeded','retry_wait','dead')),
+				attempts INTEGER NOT NULL DEFAULT 0,
+				available_at TIMESTAMP NOT NULL,
+				lease_owner TEXT NOT NULL DEFAULT '',
+				lease_until TIMESTAMP,
+				last_error TEXT NOT NULL DEFAULT '',
+				created_at TIMESTAMP NOT NULL,
+				updated_at TIMESTAMP NOT NULL
+			)`,
+			`CREATE INDEX delivery_claim_idx ON delivery_jobs(status, available_at, lease_until)`,
+			`CREATE TABLE idempotency_keys (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				scope TEXT NOT NULL,
+				key TEXT NOT NULL,
+				resource_type TEXT NOT NULL,
+				resource_id INTEGER NOT NULL,
+				created_at TIMESTAMP NOT NULL,
+				UNIQUE(scope, key)
+			)`,
+		},
+	},
+	{
+		version: 3,
+		name: "durable_audit",
+		statements: []string{
+			`CREATE TABLE audit_events (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				actor_id INTEGER NOT NULL REFERENCES users(id),
+				organization_id INTEGER NOT NULL REFERENCES organizations(id),
+				action TEXT NOT NULL,
+				object_type TEXT NOT NULL,
+				object_id INTEGER NOT NULL,
+				result TEXT NOT NULL,
+				request_id TEXT NOT NULL,
+				detail TEXT NOT NULL,
+				correlation_id TEXT NOT NULL,
+				created_at TIMESTAMP NOT NULL
+			)`,
+			`CREATE INDEX audit_org_time_idx ON audit_events(organization_id, created_at DESC, id DESC)`,
+			`CREATE INDEX audit_correlation_idx ON audit_events(correlation_id)`,
+		},
+	},
+}
+
+func (s *Store) Migrate(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+		version INTEGER PRIMARY KEY,
+		name TEXT NOT NULL,
+		applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`); err != nil {
+		return fmt.Errorf("create migration table: %w", err)
+	}
+	for _, item := range migrations {
+		var name string
+		err := s.db.QueryRowContext(ctx, `SELECT name FROM schema_migrations WHERE version = ?`, item.version).Scan(&name)
+		if err == nil {
+			if name != item.name {
+				return fmt.Errorf("migration %d name conflict: database=%q code=%q", item.version, name, item.name)
+			}
+			continue
+		}
+		if err != sql.ErrNoRows {
+			return fmt.Errorf("read migration %d: %w", item.version, err)
+		}
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("begin migration %d: %w", item.version, err)
+		}
+		for _, statement := range item.statements {
+			if _, err = tx.ExecContext(ctx, statement); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("apply migration %d %s: %w", item.version, item.name, err)
+			}
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, name) VALUES (?, ?)`, item.version, item.name); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("record migration %d: %w", item.version, err)
+		}
+		if err = tx.Commit(); err != nil {
+			return fmt.Errorf("commit migration %d: %w", item.version, err)
+		}
+	}
+	return nil
+}
