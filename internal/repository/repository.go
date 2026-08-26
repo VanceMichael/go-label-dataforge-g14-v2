@@ -27,16 +27,20 @@ type Identity interface {
 
 type Catalog interface {
 	CreateDataset(ctx context.Context, dataset domain.Dataset) (domain.Dataset, error)
+	CreateDatasetTx(ctx context.Context, tx Tx, dataset domain.Dataset) (domain.Dataset, error)
 	GetDataset(ctx context.Context, id int64) (domain.Dataset, error)
 	UpdateDatasetStatus(ctx context.Context, id, expectedVersion int64, next domain.DatasetStatus, now time.Time) (domain.Dataset, error)
+	UpdateDatasetStatusTx(ctx context.Context, tx Tx, id, expectedVersion int64, next domain.DatasetStatus, now time.Time) (domain.Dataset, error)
 	ListDatasets(ctx context.Context, filter domain.DatasetFilter) (domain.Page[domain.Dataset], error)
 }
 
 type Exchange interface {
 	CreateAccessRequest(ctx context.Context, request domain.AccessRequest, idempotencyScope, idempotencyKey string) (domain.AccessRequest, bool, error)
+	CreateAccessRequestTx(ctx context.Context, tx Tx, request domain.AccessRequest, idempotencyScope, idempotencyKey string) (domain.AccessRequest, bool, error)
 	GetAccessRequest(ctx context.Context, id int64) (domain.AccessRequest, error)
 	ApproveAccessRequest(ctx context.Context, tx Tx, requestID, expectedVersion, actorID int64, requestIDHeader string, now time.Time) (domain.Grant, domain.DeliveryJob, error)
 	RejectAccessRequest(ctx context.Context, requestID, expectedVersion, actorID int64, reason, requestIDHeader string, now time.Time) (domain.AccessRequest, error)
+	RejectAccessRequestTx(ctx context.Context, tx Tx, requestID, expectedVersion, actorID int64, reason, requestIDHeader string, now time.Time) (domain.AccessRequest, error)
 	ClaimDelivery(ctx context.Context, owner string, now, leaseUntil time.Time) (domain.DeliveryJob, error)
 	CompleteDelivery(ctx context.Context, tx Tx, jobID int64, owner string, now time.Time) error
 	RetryDelivery(ctx context.Context, jobID int64, owner, message string, availableAt, now time.Time) error

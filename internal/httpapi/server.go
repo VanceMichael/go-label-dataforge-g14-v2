@@ -90,6 +90,9 @@ func decodeJSON(r *http.Request, target any) error {
 	if err := decoder.Decode(target); err != nil {
 		return apperror.Wrap(apperror.ErrInvalid, "request body is invalid JSON", err)
 	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return apperror.Wrap(apperror.ErrInvalid, "request body must contain exactly one JSON value", err)
+	}
 	return nil
 }
 

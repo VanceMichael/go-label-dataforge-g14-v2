@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -151,10 +152,15 @@ func TestExecutionCancellationSchedulesRetryAndRunStopsOnContext(t *testing.T) {
 		t.Fatal("worker did not stop")
 	}
 	if _, err := f.Store.ClaimDelivery(context.Background(), "other", f.Clock.Now(), f.Clock.Now().Add(time.Minute)); !errors.Is(err, apperror.ErrNotFound) {
-		t.Fatalf("cancelled running job unexpectedly immediately claimable: %v", err)
+		t.Fatalf("cancelled retry became immediately claimable: %v", err)
 	}
-	if job.ID == 0 {
-		t.Fatal("job fixture was not persisted")
+	f.Clock.Advance(job.RetryDelay() + time.Second)
+	reclaimed, err := f.Store.ClaimDelivery(context.Background(), "replacement", f.Clock.Now(), f.Clock.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatalf("cancelled job did not enter retry lifecycle: %v", err)
+	}
+	if reclaimed.ID != job.ID || reclaimed.LeaseOwner != "replacement" || reclaimed.Attempts != 2 || !strings.Contains(reclaimed.LastError, "delivery execution cancelled") {
+		t.Fatalf("cancelled retry state was not persisted: %+v", reclaimed)
 	}
 }
 

@@ -85,17 +85,23 @@ func (w *Worker) ProcessOnce(ctx context.Context) error {
 	execErr := w.execute(ctx, job)
 	if execErr != nil {
 		message := execErr.Error()
+		transitionCtx := ctx
+		cancelTransition := func() {}
 		if errors.Is(execErr, context.Canceled) || errors.Is(execErr, context.DeadlineExceeded) {
 			message = "delivery execution cancelled: " + message
+			// The executor must observe the worker cancellation, but the claimed job
+			// still needs a bounded cleanup window to leave the running state.
+			transitionCtx, cancelTransition = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		}
+		defer cancelTransition()
 		if job.Attempts >= w.maxAttempts {
-			if err := w.store.FailDelivery(ctx, job.ID, w.owner, message, w.clock.Now()); err != nil {
+			if err := w.store.FailDelivery(transitionCtx, job.ID, w.owner, message, w.clock.Now()); err != nil {
 				return fmt.Errorf("mark delivery dead after %d attempts: %w", job.Attempts, err)
 			}
 			return fmt.Errorf("delivery permanently failed after %d attempts: %w", job.Attempts, execErr)
 		}
 		next := w.clock.Now().Add(job.RetryDelay())
-		if err := w.store.RetryDelivery(ctx, job.ID, w.owner, message, next, w.clock.Now()); err != nil {
+		if err := w.store.RetryDelivery(transitionCtx, job.ID, w.owner, message, next, w.clock.Now()); err != nil {
 			return fmt.Errorf("schedule delivery retry: %w", err)
 		}
 		return execErr

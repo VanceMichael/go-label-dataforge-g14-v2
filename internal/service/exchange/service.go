@@ -46,12 +46,22 @@ func (s *Service) Request(ctx context.Context, actor domain.Principal, input Req
 		return domain.AccessRequest{}, false, apperror.Wrap(apperror.ErrInvalid, "access request is invalid", err)
 	}
 	scope := fmt.Sprintf("org:%d:POST:/v1/access-requests", actor.Organization)
-	created, replayed, err := s.store.CreateAccessRequest(ctx, request, scope, idempotencyKey)
+	tx, err := s.store.Begin(ctx)
+	if err != nil {
+		return domain.AccessRequest{}, false, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	created, replayed, err := s.store.CreateAccessRequestTx(ctx, tx, request, scope, idempotencyKey)
 	if err != nil {
 		return domain.AccessRequest{}, false, err
 	}
 	if !replayed {
-		if err := s.store.AppendAudit(ctx, nil, domain.AuditEvent{
+		if err := s.store.AppendAudit(ctx, tx, domain.AuditEvent{
 			ActorID:       actor.UserID,
 			Organization:  actor.Organization,
 			Action:        "access.request",
@@ -66,6 +76,10 @@ func (s *Service) Request(ctx context.Context, actor domain.Principal, input Req
 			return domain.AccessRequest{}, false, fmt.Errorf("audit access request: %w", err)
 		}
 	}
+	if err := tx.Commit(); err != nil {
+		return domain.AccessRequest{}, false, fmt.Errorf("commit access request and audit: %w", err)
+	}
+	committed = true
 	return created, replayed, nil
 }
 
@@ -137,11 +151,21 @@ func (s *Service) Reject(ctx context.Context, actor domain.Principal, id, versio
 	if len(reason) < 8 {
 		return domain.AccessRequest{}, apperror.New(apperror.ErrInvalid, "a meaningful rejection reason is required")
 	}
-	request, err := s.store.RejectAccessRequest(ctx, id, version, actor.UserID, reason, requestID, s.clock.Now())
+	tx, err := s.store.Begin(ctx)
 	if err != nil {
 		return domain.AccessRequest{}, err
 	}
-	if err := s.store.AppendAudit(ctx, nil, domain.AuditEvent{
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	request, err := s.store.RejectAccessRequestTx(ctx, tx, id, version, actor.UserID, reason, requestID, s.clock.Now())
+	if err != nil {
+		return domain.AccessRequest{}, err
+	}
+	if err := s.store.AppendAudit(ctx, tx, domain.AuditEvent{
 		ActorID:       actor.UserID,
 		Organization:  request.ConsumerOrgID,
 		Action:        "access.reject",
@@ -155,6 +179,10 @@ func (s *Service) Reject(ctx context.Context, actor domain.Principal, id, versio
 	}); err != nil {
 		return domain.AccessRequest{}, fmt.Errorf("audit access rejection: %w", err)
 	}
+	if err := tx.Commit(); err != nil {
+		return domain.AccessRequest{}, fmt.Errorf("commit access rejection: %w", err)
+	}
+	committed = true
 	return request, nil
 }
 

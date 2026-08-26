@@ -19,7 +19,7 @@ func TestLoadUsesOperationalDefaults(t *testing.T) {
 	if cfg.SessionTTL != 8*time.Hour || cfg.WorkerPoll != 500*time.Millisecond || cfg.WorkerLease != 30*time.Second {
 		t.Fatalf("default durations: %+v", cfg)
 	}
-	if cfg.WorkerMaxAttempts != 5 || cfg.BootstrapEmail == "" || cfg.BootstrapPassword == "" {
+	if cfg.WorkerMaxAttempts != 5 || cfg.BootstrapEmail != "" || cfg.BootstrapPassword != "" {
 		t.Fatalf("default worker/bootstrap config: %+v", cfg)
 	}
 }
@@ -64,5 +64,14 @@ func TestLoadRejectsMalformedAndUnsafeConfiguration(t *testing.T) {
 	}
 	if _, err := Load(); err != nil {
 		t.Fatalf("empty optional environment should fall back: %v", err)
+	}
+	t.Setenv("DATAFORGE_BOOTSTRAP_STEWARD_EMAIL", "admin@example.test")
+	t.Setenv("DATAFORGE_BOOTSTRAP_STEWARD_PASSWORD", "")
+	if _, err := Load(); err == nil {
+		t.Fatal("partial bootstrap credentials were accepted")
+	}
+	t.Setenv("DATAFORGE_BOOTSTRAP_STEWARD_PASSWORD", "short")
+	if _, err := Load(); err == nil {
+		t.Fatal("weak bootstrap password was accepted")
 	}
 }

@@ -41,8 +41,10 @@ func run() error {
 	defer store.Close()
 	source := clock.System{}
 	authService := auth.New(store, source, cfg.SessionTTL)
-	if err := authService.BootstrapSteward(ctx, cfg.BootstrapEmail, cfg.BootstrapPassword); err != nil {
-		return err
+	if cfg.BootstrapEmail != "" {
+		if err := authService.BootstrapSteward(ctx, cfg.BootstrapEmail, cfg.BootstrapPassword); err != nil {
+			return err
+		}
 	}
 	api := httpapi.New(httpapi.Dependencies{Store: store, Auth: authService, Catalog: catalog.New(store, source), Exchange: exchange.New(store, source), Audit: audit.New(store), Now: source.Now})
 	workerCtx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)

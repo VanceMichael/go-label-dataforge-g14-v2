@@ -18,6 +18,26 @@ func (s *Store) CreateAccessRequest(ctx context.Context, request domain.AccessRe
 		return domain.AccessRequest{}, false, fmt.Errorf("begin access request: %w", err)
 	}
 	defer tx.Rollback()
+	created, replayed, err := createAccessRequest(ctx, tx, request, scope, key)
+	if err != nil {
+		return domain.AccessRequest{}, false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return domain.AccessRequest{}, false, fmt.Errorf("commit access request: %w", err)
+	}
+	return created, replayed, nil
+}
+
+func (s *Store) CreateAccessRequestTx(ctx context.Context, value repository.Tx, request domain.AccessRequest, scope, key string) (domain.AccessRequest, bool, error) {
+	tx, err := sqlTx(value)
+	if err != nil {
+		return domain.AccessRequest{}, false, err
+	}
+	return createAccessRequest(ctx, tx, request, scope, key)
+}
+
+func createAccessRequest(ctx context.Context, tx *sql.Tx, request domain.AccessRequest, scope, key string) (domain.AccessRequest, bool, error) {
+	var err error
 	if key != "" {
 		var existingID int64
 		err = tx.QueryRowContext(ctx, `SELECT resource_id FROM idempotency_keys WHERE scope = ? AND key = ? AND resource_type = 'access_request'`, scope, key).Scan(&existingID)
@@ -54,9 +74,6 @@ func (s *Store) CreateAccessRequest(ctx context.Context, request domain.AccessRe
 		if _, err = tx.ExecContext(ctx, `INSERT INTO idempotency_keys(scope, key, resource_type, resource_id, created_at) VALUES (?, ?, 'access_request', ?, ?)`, scope, key, request.ID, request.CreatedAt); err != nil {
 			return domain.AccessRequest{}, false, apperror.Wrap(apperror.ErrConflict, "idempotency key was concurrently used", err)
 		}
-	}
-	if err = tx.Commit(); err != nil {
-		return domain.AccessRequest{}, false, fmt.Errorf("commit access request: %w", err)
 	}
 	return request, false, nil
 }
@@ -141,7 +158,19 @@ func (s *Store) ApproveAccessRequest(ctx context.Context, value repository.Tx, r
 }
 
 func (s *Store) RejectAccessRequest(ctx context.Context, id, version, actorID int64, reason, requestIDHeader string, now time.Time) (domain.AccessRequest, error) {
-	result, err := s.db.ExecContext(ctx, `UPDATE access_requests SET status = 'rejected', decision_reason = ?, version = version + 1, updated_at = ? WHERE id = ? AND status = 'pending' AND version = ?`, reason, now.UTC(), id, version)
+	return rejectAccessRequest(ctx, s.db, id, version, reason, now)
+}
+
+func (s *Store) RejectAccessRequestTx(ctx context.Context, value repository.Tx, id, version, actorID int64, reason, requestIDHeader string, now time.Time) (domain.AccessRequest, error) {
+	tx, err := sqlTx(value)
+	if err != nil {
+		return domain.AccessRequest{}, err
+	}
+	return rejectAccessRequest(ctx, tx, id, version, reason, now)
+}
+
+func rejectAccessRequest(ctx context.Context, q queryer, id, version int64, reason string, now time.Time) (domain.AccessRequest, error) {
+	result, err := q.ExecContext(ctx, `UPDATE access_requests SET status = 'rejected', decision_reason = ?, version = version + 1, updated_at = ? WHERE id = ? AND status = 'pending' AND version = ?`, reason, now.UTC(), id, version)
 	if err != nil {
 		return domain.AccessRequest{}, fmt.Errorf("reject request: %w", err)
 	}
@@ -149,7 +178,7 @@ func (s *Store) RejectAccessRequest(ctx context.Context, id, version, actorID in
 	if changed != 1 {
 		return domain.AccessRequest{}, apperror.New(apperror.ErrConflict, "access request was concurrently decided")
 	}
-	return s.GetAccessRequest(ctx, id)
+	return getAccessRequest(ctx, q, id)
 }
 
 func (s *Store) ClaimDelivery(ctx context.Context, owner string, now, leaseUntil time.Time) (domain.DeliveryJob, error) {

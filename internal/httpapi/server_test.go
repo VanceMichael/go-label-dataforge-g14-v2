@@ -236,4 +236,17 @@ func TestHTTPInvalidPathAndUnknownFields(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest || body["code"] != "invalid_request" {
 		t.Fatalf("unknown field status=%d body=%v", resp.StatusCode, body)
 	}
+	req, err := http.NewRequest(http.MethodPost, server.URL+"/v1/auth/login", bytes.NewBufferString(`{"email":"publisher@example.test","password":"publisher-password"} {"extra":true}`))
+	if err != nil {
+		t.Fatalf("new multiple JSON request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	multipleResp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("multiple JSON request: %v", err)
+	}
+	defer multipleResp.Body.Close()
+	if multipleResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("multiple JSON values status=%d", multipleResp.StatusCode)
+	}
 }

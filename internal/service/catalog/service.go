@@ -34,11 +34,21 @@ func (s *Service) Create(ctx context.Context, actor domain.Principal, input Crea
 	if err != nil {
 		return domain.Dataset{}, apperror.Wrap(apperror.ErrInvalid, "dataset is invalid", err)
 	}
-	created, err := s.store.CreateDataset(ctx, dataset)
+	tx, err := s.store.Begin(ctx)
 	if err != nil {
 		return domain.Dataset{}, err
 	}
-	if err := s.store.AppendAudit(ctx, nil, domain.AuditEvent{
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	created, err := s.store.CreateDatasetTx(ctx, tx, dataset)
+	if err != nil {
+		return domain.Dataset{}, err
+	}
+	if err := s.store.AppendAudit(ctx, tx, domain.AuditEvent{
 		ActorID:       actor.UserID,
 		Organization:  actor.Organization,
 		Action:        "dataset.create",
@@ -52,6 +62,10 @@ func (s *Service) Create(ctx context.Context, actor domain.Principal, input Crea
 	}); err != nil {
 		return domain.Dataset{}, fmt.Errorf("audit dataset creation: %w", err)
 	}
+	if err := tx.Commit(); err != nil {
+		return domain.Dataset{}, fmt.Errorf("commit dataset creation: %w", err)
+	}
+	committed = true
 	return created, nil
 }
 
@@ -67,11 +81,21 @@ func (s *Service) Transition(ctx context.Context, actor domain.Principal, id, ve
 	} else if !actor.Is(domain.RoleSteward) {
 		return domain.Dataset{}, apperror.New(apperror.ErrForbidden, "only a steward can publish, suspend, or retire a dataset")
 	}
-	updated, err := s.store.UpdateDatasetStatus(ctx, id, version, next, s.clock.Now())
+	tx, err := s.store.Begin(ctx)
 	if err != nil {
 		return domain.Dataset{}, err
 	}
-	if err := s.store.AppendAudit(ctx, nil, domain.AuditEvent{
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	updated, err := s.store.UpdateDatasetStatusTx(ctx, tx, id, version, next, s.clock.Now())
+	if err != nil {
+		return domain.Dataset{}, err
+	}
+	if err := s.store.AppendAudit(ctx, tx, domain.AuditEvent{
 		ActorID:       actor.UserID,
 		Organization:  current.OrganizationID,
 		Action:        "dataset.transition",
@@ -85,6 +109,10 @@ func (s *Service) Transition(ctx context.Context, actor domain.Principal, id, ve
 	}); err != nil {
 		return domain.Dataset{}, fmt.Errorf("audit dataset transition: %w", err)
 	}
+	if err := tx.Commit(); err != nil {
+		return domain.Dataset{}, fmt.Errorf("commit dataset transition: %w", err)
+	}
+	committed = true
 	return updated, nil
 }
 

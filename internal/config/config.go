@@ -23,8 +23,8 @@ func Load() (Config, error) {
 	cfg := Config{
 		Address:           env("DATAFORGE_ADDR", ":8080"),
 		DatabasePath:      env("DATAFORGE_DB_PATH", "./data/dataforge.db"),
-		BootstrapEmail:    env("DATAFORGE_BOOTSTRAP_STEWARD_EMAIL", "steward@example.test"),
-		BootstrapPassword: env("DATAFORGE_BOOTSTRAP_STEWARD_PASSWORD", "change-me-in-production"),
+		BootstrapEmail:    os.Getenv("DATAFORGE_BOOTSTRAP_STEWARD_EMAIL"),
+		BootstrapPassword: os.Getenv("DATAFORGE_BOOTSTRAP_STEWARD_PASSWORD"),
 		WorkerMaxAttempts: 5,
 	}
 	var err error
@@ -46,8 +46,11 @@ func Load() (Config, error) {
 	if cfg.Address == "" || cfg.DatabasePath == "" {
 		return Config{}, errors.New("address and database path are required")
 	}
-	if cfg.BootstrapEmail == "" || cfg.BootstrapPassword == "" {
-		return Config{}, errors.New("bootstrap steward credentials are required")
+	if (cfg.BootstrapEmail == "") != (cfg.BootstrapPassword == "") {
+		return Config{}, errors.New("bootstrap steward email and password must be configured together")
+	}
+	if cfg.BootstrapPassword != "" && len(cfg.BootstrapPassword) < 12 {
+		return Config{}, errors.New("bootstrap steward password must contain at least 12 characters")
 	}
 	return cfg, nil
 }

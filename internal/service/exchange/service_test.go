@@ -141,6 +141,34 @@ func TestApprovalRollbackLeavesNoPartialRowsWhenAuditFails(t *testing.T) {
 	}
 }
 
+func TestRequestAndRejectionAuditFailuresRollBackBusinessState(t *testing.T) {
+	f := testsupport.New(t)
+	ctx := context.Background()
+	dataset := testsupport.PublishedDataset(t, f)
+	failing := exchange.New(auditFailStore{Store: f.Store}, f.Clock)
+	input := exchange.RequestInput{DatasetID: dataset.ID, Purpose: "审计原子性验证", Quota: 3, ValidFrom: f.Clock.Now().Add(time.Hour), ValidUntil: f.Clock.Now().Add(2 * time.Hour)}
+	if _, _, err := failing.Request(ctx, f.ConsumerP, input, "audit-request-key", "audit-request"); err == nil || !strings.Contains(err.Error(), "audit access request") {
+		t.Fatalf("request audit failure was not returned: %v", err)
+	}
+	request, replayed, err := f.Exchange.Request(ctx, f.ConsumerP, input, "audit-request-key", "request-retry")
+	if err != nil {
+		t.Fatalf("request retry after audit rollback: %v", err)
+	}
+	if replayed || request.ID == 0 {
+		t.Fatalf("failed request left resource or idempotency residue: request=%+v replayed=%v", request, replayed)
+	}
+	if _, err := failing.Reject(ctx, f.StewardP, request.ID, request.Version, "审计失败时拒绝状态必须回滚", "audit-reject"); err == nil || !strings.Contains(err.Error(), "audit access rejection") {
+		t.Fatalf("rejection audit failure was not returned: %v", err)
+	}
+	stored, err := f.Store.GetAccessRequest(ctx, request.ID)
+	if err != nil {
+		t.Fatalf("read request after rejected audit: %v", err)
+	}
+	if stored.Status != domain.AccessPending || stored.Version != request.Version || stored.DecisionReason != "" {
+		t.Fatalf("failed rejection changed persisted request: %+v", stored)
+	}
+}
+
 type auditFailStore struct{ repository.Store }
 
 func (s auditFailStore) AppendAudit(ctx context.Context, tx repository.Tx, event domain.AuditEvent) error {

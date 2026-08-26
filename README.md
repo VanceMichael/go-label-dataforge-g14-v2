@@ -12,7 +12,7 @@ go run ./cmd/server
 
 默认监听 `:8080`，数据写入 `./data/dataforge.db`。`GET /healthz` 检查进程存活，`GET /readyz` 验证数据库连通性。
 
-首次启动会创建配置指定的治理员。使用 `POST /v1/auth/login` 登录后，通过 bearer token 调用业务 API。角色分为 `publisher`、`consumer` 和 `steward`。
+仅在同时显式配置 `DATAFORGE_BOOTSTRAP_STEWARD_EMAIL` 与 `DATAFORGE_BOOTSTRAP_STEWARD_PASSWORD` 时，首次启动才创建治理员；项目不提供公开默认管理凭据。使用 `POST /v1/auth/login` 登录后，通过 bearer token 调用业务 API。角色分为 `publisher`、`consumer` 和 `steward`。
 
 ## 业务流程
 

@@ -10,10 +10,23 @@ import (
 
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/apperror"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/domain"
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/repository"
 )
 
 func (s *Store) CreateDataset(ctx context.Context, dataset domain.Dataset) (domain.Dataset, error) {
-	result, err := s.db.ExecContext(ctx, `INSERT INTO datasets(organization_id, name, description, industry, status, daily_quota, reserved_quota, version, created_by, created_at, updated_at)
+	return createDataset(ctx, s.db, dataset)
+}
+
+func (s *Store) CreateDatasetTx(ctx context.Context, value repository.Tx, dataset domain.Dataset) (domain.Dataset, error) {
+	tx, err := sqlTx(value)
+	if err != nil {
+		return domain.Dataset{}, err
+	}
+	return createDataset(ctx, tx, dataset)
+}
+
+func createDataset(ctx context.Context, q queryer, dataset domain.Dataset) (domain.Dataset, error) {
+	result, err := q.ExecContext(ctx, `INSERT INTO datasets(organization_id, name, description, industry, status, daily_quota, reserved_quota, version, created_by, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, dataset.OrganizationID, dataset.Name, dataset.Description, dataset.Industry, dataset.Status,
 		dataset.DailyQuota, dataset.ReservedQuota, dataset.Version, dataset.CreatedBy, dataset.CreatedAt.UTC(), dataset.UpdatedAt.UTC())
 	if err != nil {
@@ -27,7 +40,11 @@ func (s *Store) CreateDataset(ctx context.Context, dataset domain.Dataset) (doma
 }
 
 func (s *Store) GetDataset(ctx context.Context, id int64) (domain.Dataset, error) {
-	return scanDataset(s.db.QueryRowContext(ctx, `SELECT id, organization_id, name, description, industry, status, daily_quota, reserved_quota, version, created_by, created_at, updated_at FROM datasets WHERE id = ?`, id))
+	return getDataset(ctx, s.db, id)
+}
+
+func getDataset(ctx context.Context, q queryer, id int64) (domain.Dataset, error) {
+	return scanDataset(q.QueryRowContext(ctx, `SELECT id, organization_id, name, description, industry, status, daily_quota, reserved_quota, version, created_by, created_at, updated_at FROM datasets WHERE id = ?`, id))
 }
 
 func scanDataset(row *sql.Row) (domain.Dataset, error) {
@@ -44,7 +61,19 @@ func scanDataset(row *sql.Row) (domain.Dataset, error) {
 }
 
 func (s *Store) UpdateDatasetStatus(ctx context.Context, id, expectedVersion int64, next domain.DatasetStatus, now time.Time) (domain.Dataset, error) {
-	current, err := s.GetDataset(ctx, id)
+	return updateDatasetStatus(ctx, s.db, id, expectedVersion, next, now)
+}
+
+func (s *Store) UpdateDatasetStatusTx(ctx context.Context, value repository.Tx, id, expectedVersion int64, next domain.DatasetStatus, now time.Time) (domain.Dataset, error) {
+	tx, err := sqlTx(value)
+	if err != nil {
+		return domain.Dataset{}, err
+	}
+	return updateDatasetStatus(ctx, tx, id, expectedVersion, next, now)
+}
+
+func updateDatasetStatus(ctx context.Context, q queryer, id, expectedVersion int64, next domain.DatasetStatus, now time.Time) (domain.Dataset, error) {
+	current, err := getDataset(ctx, q, id)
 	if err != nil {
 		return domain.Dataset{}, err
 	}
@@ -54,7 +83,7 @@ func (s *Store) UpdateDatasetStatus(ctx context.Context, id, expectedVersion int
 	if err := current.Transition(next, now); err != nil {
 		return domain.Dataset{}, apperror.Wrap(apperror.ErrConflict, "dataset state transition rejected", err)
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE datasets SET status = ?, version = ?, updated_at = ? WHERE id = ? AND version = ?`,
+	result, err := q.ExecContext(ctx, `UPDATE datasets SET status = ?, version = ?, updated_at = ? WHERE id = ? AND version = ?`,
 		current.Status, current.Version, current.UpdatedAt, id, expectedVersion)
 	if err != nil {
 		return domain.Dataset{}, fmt.Errorf("update dataset status: %w", err)

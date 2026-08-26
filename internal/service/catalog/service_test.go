@@ -8,6 +8,7 @@ import (
 
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/apperror"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/domain"
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/repository"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/catalog"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/testsupport"
 )
@@ -129,6 +130,45 @@ func TestDatasetVersionConflictPreservesStoredState(t *testing.T) {
 	}
 	if stored.Status != domain.DatasetReview || stored.Version != 2 {
 		t.Fatalf("stale update mutated state: %+v", stored)
+	}
+}
+
+type catalogAuditFailStore struct{ repository.Store }
+
+func (s catalogAuditFailStore) AppendAudit(ctx context.Context, tx repository.Tx, event domain.AuditEvent) error {
+	if event.Action == "dataset.create" || event.Action == "dataset.transition" {
+		return errors.New("injected catalog audit failure")
+	}
+	return s.Store.AppendAudit(ctx, tx, event)
+}
+
+func TestCatalogAuditFailureRollsBackCreationAndStateTransition(t *testing.T) {
+	f := testsupport.New(t)
+	ctx := context.Background()
+	failing := catalog.New(catalogAuditFailStore{Store: f.Store}, f.Clock)
+	if _, err := failing.Create(ctx, f.PublisherP, catalog.CreateInput{Name: "失败创建", Description: "审计失败不得落库", Industry: "governance", DailyQuota: 7}, "audit-create"); err == nil {
+		t.Fatal("dataset creation unexpectedly succeeded when audit failed")
+	}
+	page, err := f.Store.ListDatasets(ctx, domain.DatasetFilter{Query: "失败创建", Limit: 10})
+	if err != nil {
+		t.Fatalf("list after failed creation: %v", err)
+	}
+	if page.Total != 0 || len(page.Items) != 0 {
+		t.Fatalf("failed creation left a dataset row: %+v", page)
+	}
+	dataset, err := f.Catalog.Create(ctx, f.PublisherP, catalog.CreateInput{Name: "待审核", Description: "状态迁移需要审计", Industry: "governance", DailyQuota: 8}, "create-ok")
+	if err != nil {
+		t.Fatalf("create transition fixture: %v", err)
+	}
+	if _, err := failing.Transition(ctx, f.PublisherP, dataset.ID, dataset.Version, domain.DatasetReview, "audit-transition"); err == nil {
+		t.Fatal("dataset transition unexpectedly succeeded when audit failed")
+	}
+	stored, err := f.Store.GetDataset(ctx, dataset.ID)
+	if err != nil {
+		t.Fatalf("read dataset after failed transition: %v", err)
+	}
+	if stored.Status != domain.DatasetDraft || stored.Version != dataset.Version {
+		t.Fatalf("failed transition changed persisted state: %+v", stored)
 	}
 }
 
