@@ -17,6 +17,7 @@ import (
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/auth"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/catalog"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/exchange"
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/usage"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/storage/sqlite"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/worker"
 )
@@ -46,7 +47,7 @@ func run() error {
 			return err
 		}
 	}
-	api := httpapi.New(httpapi.Dependencies{Store: store, Auth: authService, Catalog: catalog.New(store, source), Exchange: exchange.New(store, source), Audit: audit.New(store), Now: source.Now})
+	api := httpapi.New(httpapi.Dependencies{Store: store, Auth: authService, Catalog: catalog.New(store, source), Exchange: exchange.New(store, source), Usage: usage.New(store, source), Audit: audit.New(store), Now: source.Now})
 	workerCtx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	deliveryWorker := worker.New(store, source, worker.Config{Poll: cfg.WorkerPoll, Lease: cfg.WorkerLease, MaxAttempts: cfg.WorkerMaxAttempts})

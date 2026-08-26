@@ -48,6 +48,14 @@ type Exchange interface {
 	GetGrant(ctx context.Context, id int64) (domain.Grant, error)
 }
 
+type Usage interface {
+	CreateUsage(ctx context.Context, usage domain.UsageRecord) (domain.UsageRecord, error)
+	CreateUsageTx(ctx context.Context, tx Tx, usage domain.UsageRecord) (domain.UsageRecord, error)
+	GetUsage(ctx context.Context, id int64) (domain.UsageRecord, error)
+	ReviewUsage(ctx context.Context, tx Tx, id int64, reviewerID int64, accept bool, note string, now time.Time) (domain.UsageRecord, error)
+	ListUsage(ctx context.Context, grantID int64, limit, offset int) (domain.Page[domain.UsageRecord], error)
+}
+
 type Audit interface {
 	AppendAudit(ctx context.Context, tx Tx, event domain.AuditEvent) error
 	ListAudit(ctx context.Context, organization int64, limit, offset int) (domain.Page[domain.AuditEvent], error)
@@ -58,6 +66,7 @@ type Store interface {
 	Identity
 	Catalog
 	Exchange
+	Usage
 	Audit
 	Ping(ctx context.Context) error
 	Close() error

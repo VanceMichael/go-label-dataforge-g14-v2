@@ -33,14 +33,58 @@ func TestMigrationsAreVersionedIdempotentAndRecoverAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dataset value: %v", err)
 	}
-	if _, err := store.CreateDataset(ctx, dataset); err != nil {
+	dataset, err = store.CreateDataset(ctx, dataset)
+	if err != nil {
 		t.Fatalf("dataset: %v", err)
+	}
+	dataset, err = store.UpdateDatasetStatus(ctx, dataset.ID, dataset.Version, domain.DatasetReview, now)
+	if err != nil {
+		t.Fatalf("review dataset: %v", err)
+	}
+	dataset, err = store.UpdateDatasetStatus(ctx, dataset.ID, dataset.Version, domain.DatasetPublished, now)
+	if err != nil {
+		t.Fatalf("publish dataset: %v", err)
+	}
+	consumerOrg, err := store.CreateOrganization(ctx, "使用组织", "天水", now)
+	if err != nil {
+		t.Fatalf("consumer organization: %v", err)
+	}
+	consumer, err := store.CreateUser(ctx, domain.User{Organization: consumerOrg.ID, Email: "consumer@example.test", PasswordHash: "hash", Role: domain.RoleConsumer, Active: true, CreatedAt: now})
+	if err != nil {
+		t.Fatalf("consumer: %v", err)
+	}
+	request, err := domain.NewAccessRequest(dataset.ID, consumerOrg.ID, consumer.ID, 8, "restart recovery", now.Add(time.Minute), now.Add(time.Hour), now)
+	if err != nil {
+		t.Fatalf("request value: %v", err)
+	}
+	request, _, err = store.CreateAccessRequest(ctx, request, "restart", "request-1")
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	tx, err := store.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin approval: %v", err)
+	}
+	grant, _, err := store.ApproveAccessRequest(ctx, tx, request.ID, request.Version, user.ID, "restart-approve", now)
+	if err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit approval: %v", err)
+	}
+	usage, err := domain.NewUsageRecord(grant.ID, dataset.ID, consumerOrg.ID, consumer.ID, 3, "2026-08", "restart recovery", now)
+	if err != nil {
+		t.Fatalf("usage value: %v", err)
+	}
+	usage, err = store.CreateUsage(ctx, usage)
+	if err != nil {
+		t.Fatalf("usage: %v", err)
 	}
 	var migrationCount int
 	if err := store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migrationCount); err != nil {
 		t.Fatalf("migration count: %v", err)
 	}
-	if migrationCount != 3 {
+	if migrationCount != 4 {
 		t.Fatalf("migration count=%d", migrationCount)
 	}
 	if err := store.Migrate(ctx); err != nil {
@@ -58,8 +102,15 @@ func TestMigrationsAreVersionedIdempotentAndRecoverAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recovered dataset: %v", err)
 	}
-	if recovered.Name != "持久化产品" || recovered.Status != domain.DatasetDraft {
+	if recovered.Name != "持久化产品" || recovered.Status != domain.DatasetPublished {
 		t.Fatalf("recovered data: %+v", recovered)
+	}
+	recoveredUsage, err := store.GetUsage(ctx, usage.ID)
+	if err != nil {
+		t.Fatalf("recovered usage: %v", err)
+	}
+	if recoveredUsage.Period != "2026-08" || recoveredUsage.Status != domain.UsagePending {
+		t.Fatalf("recovered usage=%+v", recoveredUsage)
 	}
 }
 

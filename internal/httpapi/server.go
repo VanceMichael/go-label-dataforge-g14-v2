@@ -14,6 +14,7 @@ import (
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/auth"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/catalog"
 	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/exchange"
+	"github.com/VanceMichael/go-label-dataforge-g14-v2/internal/service/usage"
 )
 
 type Server struct {
@@ -21,6 +22,7 @@ type Server struct {
 	auth     *auth.Service
 	catalog  *catalog.Service
 	exchange *exchange.Service
+	usage    *usage.Service
 	audit    *audit.Service
 	clock    func() time.Time
 	server   *http.Server
@@ -31,6 +33,7 @@ type Dependencies struct {
 	Auth     *auth.Service
 	Catalog  *catalog.Service
 	Exchange *exchange.Service
+	Usage    *usage.Service
 	Audit    *audit.Service
 	Now      func() time.Time
 }
@@ -40,7 +43,7 @@ func New(deps Dependencies) *Server {
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
-	s := &Server{store: deps.Store, auth: deps.Auth, catalog: deps.Catalog, exchange: deps.Exchange, audit: deps.Audit, clock: now}
+	s := &Server{store: deps.Store, auth: deps.Auth, catalog: deps.Catalog, exchange: deps.Exchange, usage: deps.Usage, audit: deps.Audit, clock: now}
 	s.server = &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second}
 	return s
 }
@@ -61,6 +64,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /v1/access-requests/{id}/approve", s.requireAuth(http.HandlerFunc(s.approveAccessRequest)))
 	mux.Handle("POST /v1/access-requests/{id}/reject", s.requireAuth(http.HandlerFunc(s.rejectAccessRequest)))
 	mux.Handle("GET /v1/grants/{id}", s.requireAuth(http.HandlerFunc(s.getGrant)))
+	mux.Handle("POST /v1/usage", s.requireAuth(http.HandlerFunc(s.submitUsage)))
+	mux.Handle("GET /v1/usage/{id}", s.requireAuth(http.HandlerFunc(s.getUsage)))
+	mux.Handle("POST /v1/usage/{id}/review", s.requireAuth(http.HandlerFunc(s.reviewUsage)))
+	mux.Handle("GET /v1/grants/{id}/usage", s.requireAuth(http.HandlerFunc(s.listUsage)))
 	mux.Handle("GET /v1/audit", s.requireAuth(http.HandlerFunc(s.listAudit)))
 	return withRequestID(logRequests(recoverPanics(mux)))
 }

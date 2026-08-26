@@ -21,7 +21,7 @@ import (
 func newHTTPFixture(t *testing.T) (*testsupport.Fixture, *httptest.Server) {
 	t.Helper()
 	f := testsupport.New(t)
-	server := New(Dependencies{Store: f.Store, Auth: f.Auth, Catalog: f.Catalog, Exchange: f.Exchange, Audit: auditService(f), Now: f.Clock.Now})
+	server := New(Dependencies{Store: f.Store, Auth: f.Auth, Catalog: f.Catalog, Exchange: f.Exchange, Usage: f.Usage, Audit: auditService(f), Now: f.Clock.Now})
 	httpServer := httptest.NewServer(server.Handler())
 	t.Cleanup(httpServer.Close)
 	return f, httpServer
@@ -221,6 +221,40 @@ func TestHTTPAccessRequestIdempotencyApprovalAndAudit(t *testing.T) {
 	}
 	if total, _ := auditBody["total"].(float64); total < 2 {
 		t.Fatalf("audit total=%v body=%v", total, auditBody)
+	}
+}
+
+func TestHTTPUsageSubmissionReviewAndListing(t *testing.T) {
+	f, server := newHTTPFixture(t)
+	client := server.Client()
+	consumerToken, _ := loginHTTP(t, client, server.URL, "consumer@example.test", "consumer-password")
+	stewardToken, _ := loginHTTP(t, client, server.URL, "steward@example.test", "correct-horse-battery")
+	dataset := testsupport.PublishedDataset(t, f)
+	access := testsupport.AccessRequest(t, f, dataset, 20, "http-usage-grant")
+	approved, err := f.Exchange.Approve(context.Background(), f.StewardP, access.ID, access.Version, "http-usage-approve")
+	if err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	resp, body := requestJSON(t, client, http.MethodPost, server.URL+"/v1/usage", consumerToken, map[string]any{"grant_id": approved.Grant.ID, "amount": 6, "period": "2026-08", "purpose": "产业模型训练"}, map[string]string{"X-Request-ID": "http-usage-submit"})
+	if resp.StatusCode != http.StatusCreated || body["status"] != "pending" {
+		t.Fatalf("submit status=%d body=%v", resp.StatusCode, body)
+	}
+	usageID := int(body["id"].(float64))
+	resp, body = requestJSON(t, client, http.MethodPost, server.URL+"/v1/usage/"+strconv.Itoa(usageID)+"/review", consumerToken, map[string]any{"accept": true, "note": "consumer cannot review"}, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("consumer review status=%d body=%v", resp.StatusCode, body)
+	}
+	resp, body = requestJSON(t, client, http.MethodPost, server.URL+"/v1/usage/"+strconv.Itoa(usageID)+"/review", stewardToken, map[string]any{"accept": true, "note": "核验材料完整"}, map[string]string{"X-Request-ID": "http-usage-review"})
+	if resp.StatusCode != http.StatusOK || body["status"] != "accepted" {
+		t.Fatalf("review status=%d body=%v", resp.StatusCode, body)
+	}
+	resp, body = requestJSON(t, client, http.MethodGet, server.URL+"/v1/grants/"+strconv.FormatInt(approved.Grant.ID, 10)+"/usage?limit=10", consumerToken, nil, nil)
+	if resp.StatusCode != http.StatusOK || body["total"] != float64(1) {
+		t.Fatalf("list status=%d body=%v", resp.StatusCode, body)
+	}
+	grant, err := f.Store.GetGrant(context.Background(), approved.Grant.ID)
+	if err != nil || grant.ConsumedQuota != 6 {
+		t.Fatalf("grant=%+v err=%v", grant, err)
 	}
 }
 

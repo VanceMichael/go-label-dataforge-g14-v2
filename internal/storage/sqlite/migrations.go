@@ -7,15 +7,15 @@ import (
 )
 
 type migration struct {
-	version int
-	name    string
+	version    int
+	name       string
 	statements []string
 }
 
 var migrations = []migration{
 	{
 		version: 1,
-		name: "identity_and_catalog",
+		name:    "identity_and_catalog",
 		statements: []string{
 			`CREATE TABLE organizations (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -63,7 +63,7 @@ var migrations = []migration{
 	},
 	{
 		version: 2,
-		name: "exchange_and_delivery",
+		name:    "exchange_and_delivery",
 		statements: []string{
 			`CREATE TABLE access_requests (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -132,7 +132,7 @@ var migrations = []migration{
 	},
 	{
 		version: 3,
-		name: "durable_audit",
+		name:    "durable_audit",
 		statements: []string{
 			`CREATE TABLE audit_events (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -149,6 +149,29 @@ var migrations = []migration{
 			)`,
 			`CREATE INDEX audit_org_time_idx ON audit_events(organization_id, created_at DESC, id DESC)`,
 			`CREATE INDEX audit_correlation_idx ON audit_events(correlation_id)`,
+		},
+	},
+	{
+		version: 4,
+		name:    "usage_review",
+		statements: []string{
+			`CREATE TABLE usage_records (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				grant_id INTEGER NOT NULL REFERENCES grants(id),
+				dataset_id INTEGER NOT NULL REFERENCES datasets(id),
+				consumer_organization_id INTEGER NOT NULL REFERENCES organizations(id),
+				submitted_by INTEGER NOT NULL REFERENCES users(id),
+				amount INTEGER NOT NULL CHECK(amount > 0),
+				period TEXT NOT NULL,
+				purpose TEXT NOT NULL,
+				status TEXT NOT NULL CHECK(status IN ('pending','accepted','rejected')),
+				review_note TEXT NOT NULL DEFAULT '',
+				reviewed_by INTEGER REFERENCES users(id),
+				created_at TIMESTAMP NOT NULL,
+				reviewed_at TIMESTAMP
+			)`,
+			`CREATE INDEX usage_grant_period_idx ON usage_records(grant_id, period, created_at DESC)`,
+			`CREATE INDEX usage_review_queue_idx ON usage_records(status, created_at)`,
 		},
 	},
 }
