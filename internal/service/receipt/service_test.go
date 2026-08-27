@@ -110,3 +110,52 @@ func TestReceiptSubmissionRollsBackReceiptAndWorkerJobWhenAuditFails(t *testing.
 		t.Fatalf("rollback left receipt or job residue: %v", err)
 	}
 }
+
+type jobFailStore struct {
+	repository.Store
+}
+
+func (s *jobFailStore) CreateReceiptJob(ctx context.Context, receipt domain.DeliveryReceipt) (domain.ReceiptReconciliationJob, error) {
+	return domain.ReceiptReconciliationJob{}, errors.New("temporary reconciliation scheduler failure")
+}
+
+func (s *jobFailStore) CreateReceipt(ctx context.Context, tx repository.Tx, receipt domain.DeliveryReceipt, requestID string) (domain.DeliveryReceipt, domain.ReceiptReconciliationJob, error) {
+	created, err := s.Store.CreateReceiptOnly(ctx, tx, receipt, requestID)
+	if err != nil {
+		return domain.DeliveryReceipt{}, domain.ReceiptReconciliationJob{}, err
+	}
+	if _, err := s.CreateReceiptJob(ctx, created); err != nil {
+		return domain.DeliveryReceipt{}, domain.ReceiptReconciliationJob{}, err
+	}
+	return created, domain.ReceiptReconciliationJob{}, nil
+}
+
+func TestReceiptSubmissionRollsBackReceiptWhenJobSchedulingFails(t *testing.T) {
+	f := testsupport.New(t)
+	grant, delivery := completedDelivery(t, f, 5, "receipt-job-fail")
+	failing := receipt.New(&jobFailStore{Store: f.Store}, f.Clock)
+	input := receipt.SubmitInput{DeliveryJobID: delivery.ID, GrantID: grant.ID, ClaimedAmount: 5, Checksum: "00112233445566778899aabbccddeeff"}
+	if _, err := failing.Submit(context.Background(), f.ConsumerP, input, "receipt-job-fail"); err == nil {
+		t.Fatal("expected reconciliation job scheduling failure")
+	}
+	result, err := f.Receipt.Submit(context.Background(), f.ConsumerP, input, "receipt-job-retry")
+	if err != nil {
+		t.Fatalf("resubmit after failed scheduling: %v", err)
+	}
+	if result.Receipt.Status != domain.ReceiptPending || result.Job.Status != domain.ReceiptJobQueued {
+		t.Fatalf("resubmitted lifecycle: %+v", result)
+	}
+	reconciler := receiptworker.New(f.Store, f.Clock, receiptworker.Config{Owner: "job-fail-reconciler", Lease: time.Minute})
+	if err := reconciler.ProcessOnce(context.Background()); err != nil {
+		t.Fatalf("reconcile recovered receipt: %v", err)
+	}
+	verified, err := f.Receipt.Get(context.Background(), f.ConsumerP, result.Receipt.ID)
+	if err != nil || verified.Status != domain.ReceiptVerified {
+		t.Fatalf("recovered receipt: %+v err=%v", verified, err)
+	}
+	// A second full submit of the same delivery must still report a duplicate,
+	// proving exactly one receipt remains for this delivery job.
+	if _, err := f.Receipt.Submit(context.Background(), f.ConsumerP, input, "receipt-job-duplicate"); !errors.Is(err, apperror.ErrConflict) {
+		t.Fatalf("duplicate after recovery: %v", err)
+	}
+}

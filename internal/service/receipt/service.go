@@ -62,7 +62,7 @@ func (s *Service) Submit(ctx context.Context, actor domain.Principal, input Subm
 			_ = tx.Rollback()
 		}
 	}()
-	created, err := s.store.CreateReceiptOnly(ctx, tx, receipt, requestID)
+	created, job, err := s.store.CreateReceipt(ctx, tx, receipt, requestID)
 	if err != nil {
 		return SubmitResult{}, err
 	}
@@ -75,10 +75,6 @@ func (s *Service) Submit(ctx context.Context, actor domain.Principal, input Subm
 		return SubmitResult{}, fmt.Errorf("commit delivery receipt submission: %w", err)
 	}
 	committed = true
-	job, err := s.store.CreateReceiptJob(ctx, created)
-	if err != nil {
-		return SubmitResult{}, fmt.Errorf("schedule receipt reconciliation: %w", err)
-	}
 	return SubmitResult{Receipt: created, Job: job}, nil
 }
 
